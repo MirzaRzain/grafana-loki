@@ -1,0 +1,82 @@
+// ============================================
+// Docker Log Discovery
+// ============================================
+discovery.docker "containers" {
+  host = "unix:///var/run/docker.sock"
+
+  // Hanya monitor container yang punya label logging=true
+  filter {
+    name   = "label"
+    values = ["logging=true"]
+  }
+}
+
+// ============================================
+// Relabel: Extract useful labels
+// ============================================
+discovery.relabel "docker_labels" {
+  targets = discovery.docker.containers.targets
+
+  // Gunakan container name sebagai label "service"
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(.*)"
+    target_label  = "service"
+  }
+
+  // Ambil project label
+  rule {
+    source_labels = ["__meta_docker_container_label_project"]
+    target_label  = "project"
+  }
+
+  // Ambil environment label
+  rule {
+    source_labels = ["__meta_docker_container_label_environment"]
+    target_label  = "environment"
+  }
+}
+
+// ============================================
+// Read logs from Docker containers
+// ============================================
+loki.source.docker "containers" {
+  host    = "unix:///var/run/docker.sock"
+  targets = discovery.relabel.docker_labels.output
+
+  forward_to    = [loki.process.json_logs.receiver]
+  refresh_interval = "5s"
+}
+
+// ============================================
+// Process: Parse JSON logs (zerolog format)
+// ============================================
+loki.process "json_logs" {
+  // Parse JSON dari zerolog
+  stage.json {
+    expressions = {
+      level   = "level",
+      message = "message",
+      caller  = "caller",
+      time    = "time",
+    }
+  }
+
+  // Set level sebagai label
+  stage.labels {
+    values = {
+      level = "",
+    }
+  }
+
+  forward_to = [loki.write.loki_endpoint.receiver]
+}
+
+// ============================================
+// Write: Send to Loki
+// ============================================
+loki.write "loki_endpoint" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}
